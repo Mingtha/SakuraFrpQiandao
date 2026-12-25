@@ -182,6 +182,7 @@ class CheckInAutomation:
             page.locator(".adult-check"),
             page.get_by_role("button", name="点击这里签到", exact=True),
             page.get_by_text("今天已经签到过啦", exact=False).first,
+            page.get_by_text("今日已签到", exact=False).first,
         )
         deadline = time.monotonic() + 60
         while True:
@@ -231,11 +232,29 @@ class CheckInAutomation:
                 if time.monotonic() >= deadline:
                     raise
 
+    def _is_checkin_done(self, page: Page) -> bool:
+        """兼容网站新旧版本的已签到提示。"""
+        return (
+            page.get_by_text("今日已签到", exact=False).first.is_visible()
+            or page.get_by_text("今天已经签到过啦", exact=False).first.is_visible()
+        )
+
+    def _wait_for_checkin_done(self, page: Page, timeout=20000):
+        """等待新旧版本任一已签到标识出现。"""
+        deadline = time.monotonic() + timeout / 1000
+        while True:
+            if self._is_checkin_done(page):
+                return
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise PlaywrightTimeoutError("未找到已签到标识")
+            page.wait_for_timeout(min(200, remaining * 1000))
+
     def _wait_for_checkin_state(self, page: Page, timeout=20000):
         """同时检查成功标识和签到按钮，避免串行等待按钮超时。"""
         deadline = time.monotonic() + timeout / 1000
         while True:
-            if page.get_by_text("今天已经签到过啦", exact=False).first.is_visible():
+            if self._is_checkin_done(page):
                 return "done"
             if page.get_by_role("button", name="点击这里签到", exact=True).is_visible():
                 return "ready"
@@ -268,9 +287,7 @@ class CheckInAutomation:
                 # 提交后先等待成功标识；仍未确认时才刷新检查服务端状态。
                 # 不以签到按钮还在页面上或验证码已关闭作为成功依据。
                 try:
-                    page.get_by_text("今天已经签到过啦", exact=False).first.wait_for(
-                        state="visible", timeout=20000,
-                    )
+                    self._wait_for_checkin_done(page, timeout=20000)
                     logger.info(f"签到成功，共尝试 {attempts} 次验证码")
                     return True
                 except PlaywrightTimeoutError:
